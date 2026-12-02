@@ -7,10 +7,13 @@
 //   1. Trade rarely, only with the trend. Entries need the fast EMA (20 bars)
 //      above the slow EMA (48 bars) by a volatility-scaled margin, 45-bar
 //      momentum above a cost-clearing threshold, price above the fast EMA,
-//      and price not materially below a slow regime EMA (240 bars). The
-//      hysteresis between the entry and exit margins, a 15-bar minimum hold
-//      and a 15-bar cooldown keep churn (and fees) low: on the published dev
-//      window the bot makes two round trips.
+//      and price not materially below a slow regime EMA (240 bars). A second,
+//      stricter entry path catches explosive moves the EMA gap lags: a close
+//      at the 90-bar high with 30-bar momentum above max(60 bps, 6 sigma) and
+//      the fast EMA already above the slow one. The hysteresis between the
+//      entry and exit margins, a 15-bar minimum hold and a 15-bar cooldown
+//      keep churn (and fees) low: on the published dev window the bot makes
+//      two round trips.
 //   2. Size by volatility. The stake is the cash balance scaled by
 //      7.5 bps / current 1-minute sigma (clamped to 30%-100%), halved below
 //      the regime line or in drawdown, and trimmed if the pool impact of the
@@ -50,6 +53,11 @@ const MOM_MIN_BPS = 20;
 const REGIME_SLACK_BPS = 15;
 const EXIT_K = 2.5;
 const EXIT_MIN_BPS = 10;
+// Breakout entry: 90-bar high close, 30-bar momentum above max(60 bps, 6 sigma).
+const BREAKOUT_BARS = 90;
+const BREAKOUT_MOM_BARS = 30;
+const BREAKOUT_MIN_BPS = 60;
+const BREAKOUT_K = 6;
 const TRAIL_K = 12;
 const TRAIL_MIN_BPS = 150;
 const TRAIL_MAX_BPS = 320;
@@ -220,7 +228,17 @@ await runBars({
     const entryThr = Math.max(ENTRY_MIN_BPS, ENTRY_K * sigma) * mult;
     const momBps = closes.length > MOM_BARS ? (close / closes[closes.length - 1 - MOM_BARS] - 1) * 10000 : 0;
     const aboveRegime = close >= rg * (1 - REGIME_SLACK_BPS / 10000);
-    if (!(gapBps > entryThr && momBps > MOM_MIN_BPS * mult && aboveRegime && close > f)) return [];
+    const trendEntry = gapBps > entryThr && momBps > MOM_MIN_BPS * mult;
+    let breakoutEntry = false;
+    if (closes.length >= BREAKOUT_BARS && gapBps > 0) {
+      let windowHigh = 0;
+      for (let i = closes.length - BREAKOUT_BARS; i < closes.length; i++) {
+        if (closes[i] > windowHigh) windowHigh = closes[i];
+      }
+      const mom30 = (close / closes[closes.length - 1 - BREAKOUT_MOM_BARS] - 1) * 10000;
+      breakoutEntry = close >= windowHigh && mom30 > Math.max(BREAKOUT_MIN_BPS, BREAKOUT_K * sigma) * mult;
+    }
+    if (!((trendEntry || breakoutEntry) && aboveRegime && close > f)) return [];
 
     let w = clamp(VOL_REF_BPS / Math.max(sigma, 1), W_MIN, W_MAX);
     if (close < rg) w *= BELOW_REGIME_W;
